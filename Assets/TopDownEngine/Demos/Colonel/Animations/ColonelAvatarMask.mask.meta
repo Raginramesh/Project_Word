@@ -1,0 +1,15 @@
+fileFormatVersion: 2
+guid: aa23effd0c89e43a9a828d967b1b1c3d
+NativeFormatImporter:
+  externalObjects: {}
+  mainObjectFileID: 0
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+AssetOrigin:
+  serializedVersion: 1
+  productId: 89636
+  packageName: TopDown Engine
+  packageVersion: 4.5
+  assetPath: Assets/TopDownEngine/Demos/Colonel/Animations/ColonelAvatarMask.mask
+  uploadId: 846008

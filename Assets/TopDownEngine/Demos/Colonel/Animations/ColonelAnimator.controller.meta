@@ -1,0 +1,15 @@
+fileFormatVersion: 2
+guid: a8a2f4e70653945fcb46c90ef0e9fa1d
+NativeFormatImporter:
+  externalObjects: {}
+  mainObjectFileID: 0
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+AssetOrigin:
+  serializedVersion: 1
+  productId: 89636
+  packageName: TopDown Engine
+  packageVersion: 4.5
+  assetPath: Assets/TopDownEngine/Demos/Colonel/Animations/ColonelAnimator.controller
+  uploadId: 846008
