@@ -1,427 +1,355 @@
-# Space Invaders Turret Defense - TopDown Engine Architecture
+# TopDown Engine & Feel - Framework Guide
 
 ## Overview
-A grid-based turret defense game built on TopDown Engine v4.5, featuring:
-- **Grid deployment system** with queue mechanics (Firing/Active/Passive grids)
-- **Auto-targeting turrets** with range-based enemy detection
-- **2D sprites** with barrel rotation (base fixed, barrel rotates)
-- **Space Invaders/Galaga-style enemy formations** (planned)
-- **3D-ready architecture** via visual abstraction layer
+Comprehensive guide for developing games with **TopDown Engine v4.5** and **Feel v5.9.1**.
 
-**Platform:** PC & Mobile (mouse + touch input)  
-**View:** 2D orthographic camera (side view)
+**TopDown Engine** provides:
+- Complete 2D/3D character controllers
+- Weapon systems with projectiles
+- Health/damage management
+- AI and character abilities
+- Camera systems and level management
+
+**Feel** provides:
+- MMFeedbacks system (VFX, sound, camera shake, haptics)
+- MMTools (singletons, events, pooling, state machines)
+- NiceVibrations haptic feedback
+
+---
+
+## Engine Foundation: Critical Base Classes
+
+### 1. Base Inheritance Chain
+```csharp
+// ALL scripts inherit from this base hierarchy:
+MMMonoBehaviour (Feel/MMTools)
+  ↓
+TopDownMonoBehaviour (TopDown Engine)
+  ↓
+Your Custom Scripts
+
+// Controllers for movement
+TopDownController (abstract)
+  ↓ 
+TopDownController2D (for 2D games - use this)
+TopDownController3D (for 3D games)
+
+// Player/Enemy core
+Character (TopDownMonoBehaviour)
+  ├─ Attached: TopDownController2D/3D
+  ├─ Attached: Health component
+  ├─ Attached: CharacterAbility[] (movement, shooting, etc.)
+  └─ CharacterAnimator (Mecanim integration)
+```
+
+**Why This Matters:**
+- `TopDownMonoBehaviour` ensures compatibility with engine lifecycle
+- Always extend `TopDownMonoBehaviour` for custom game logic
+- `Character` is the hub for all abilities (use for players and AI-controlled entities)
 
 ---
 
 ## Core Architecture Patterns
 
-### 1. Grid System (Custom - Not in TopDown Engine)
+### 1. Singleton Pattern (MMSingleton vs MMPersistentSingleton)
 
-**Three Independent Grids:**
-- **Firing Grid** - Turrets auto-fire at enemies (1 row × 5 columns = 5 slots)
-- **Active Grid** - Player taps to deploy turrets (1 row × 5 columns = 5 slots)
-- **Passive Grid** - Auto-backfills Active Grid (3 rows × 5 columns = 15 slots)
-
-**Key Pattern:**
+**MMSingleton** - Destroyed on scene change
 ```csharp
 public class TurretGridManager : MMSingleton<TurretGridManager> {
-    [Header("Grid Configurations")]
-    public GridConfig FiringGridConfig = new GridConfig(1, 5);   // 1×5
-    public GridConfig ActiveGridConfig = new GridConfig(1, 5);   // 1×5
-    public GridConfig PassiveGridConfig = new GridConfig(3, 5);  // 3×5 (rows match Passive col count)
-    
-    [Header("Spacing")]
-    public float SlotSpacing = 1.5f;
-    public float GridVerticalGap = 2f; // Distance between grids
-    
-    public TurretSlot[,] FiringSlots;
-    public TurretSlot[,] ActiveSlots;
-    public TurretSlot[,] PassiveSlots;
-}
-
-[System.Serializable]
-public class GridConfig {
-    public int Rows;
-    public int Columns;
+    // Use for scene-specific managers
 }
 ```
 
-**Spatial Layout (2D - Y-axis):**
-```
-Y = +15:  Enemy Spawn Zone
-          ↓ (enemies move down)
-Y = +10:  Enemy Battlefield
-Y = +5:   Firing Grid (turrets auto-fire upward ↑)
-Y = 0:    Active Grid (tap to deploy)
-Y = -5:   Passive Grid (auto-backfills Active)
-Y = -8:   Player Base
-```
-
-**TurretSlot Component:**
+**MMPersistentSingleton** - Survives scene changes (DontDestroyOnLoad)
 ```csharp
-public class TurretSlot : TopDownMonoBehaviour {
-    public int Row;
-    public int Column;
-    public GridType GridType; // Firing, Active, Passive
-    public Turret OccupiedTurret;
-    public bool IsEmpty => OccupiedTurret == null;
-    
-    public void PlaceTurret(Turret turret) { /* set turret position, parent, enable */ }
-    public Turret RemoveTurret() { /* detach turret, return reference */ }
+public class GameManager : MMPersistentSingleton<GameManager> {
+    // Use for cross-scene managers (sound, settings, progress)
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    protected static void InitializeStatics() {
+        _instance = null; // Required for Unity's Enter Play Mode optimization
+    }
+}
+```
+
+**Critical Pattern:** Always override `Awake()` and call `base.Awake()` first:
+```csharp
+protected override void Awake() {
+    base.Awake(); // Initializes singleton pattern
+    // Your initialization here
 }
 ```
 
 ---
 
-### 2. Queue/Deployment System (Custom)
+### 2. Event System (MMEventManager)
 
-**Flow: Passive → Active → Firing**
+**Decoupled communication** - No direct references needed between scripts.
 
-**Deployment Logic:**
+**Define Custom Event:**
 ```csharp
-public class TurretDeploymentController : TopDownMonoBehaviour {
-    // Player taps Active Grid slot
-    public void OnActiveSlotTapped(TurretSlot activeSlot) {
-        if (activeSlot.IsEmpty) return;
-        
-        // 1. Find first empty slot in Firing Grid (scan left-to-right, top-to-bottom)
-        TurretSlot emptyFiringSlot = FindFirstEmptyFiringSlot();
-        if (emptyFiringSlot == null) {
-            Debug.Log("Firing Grid full!");
-            return;
-        }
-        
-        // 2. Move: Active → Firing
-        Turret turret = activeSlot.RemoveTurret();
-        emptyFiringSlot.PlaceTurret(turret);
-        AnimateTurretDeployment(turret, emptyFiringSlot.transform.position);
-        turret.ActivateCombat(); // Enable targeting & firing
-        
-        // 3. Backfill: Passive → Active
-        TurretSlot passiveSlot = FindAnyOccupiedPassiveSlot();
-        if (passiveSlot != null) {
-            Turret passiveTurret = passiveSlot.RemoveTurret();
-            activeSlot.PlaceTurret(passiveTurret);
-            AnimateTurretMovement(passiveTurret, activeSlot.transform.position);
-            
-            // 4. Spawn new in Passive
-            SpawnNewTurretInPassive(passiveSlot);
-        }
-        
-        // 5. Trigger events
-        TurretDeployedEvent.Trigger(turret, emptyFiringSlot);
-    }
-}
-```
-
-**Key Rules:**
-- Active Grid is player-controlled (tap to deploy)
-- Passive Grid auto-shifts when Active emptied
-- Firing Grid slots filled in order (first-empty algorithm)
-- All movements animated with MMTween or DOTween
-- MMFeedbacks for deploy VFX (particle burst, camera shake, sound)
-
----
-
-### 3. Turret System (Hybrid: Custom + TopDown Engine)
-
-**Component Structure:**
-```csharp
-// Core turret logic (2D/3D agnostic)
-public class Turret : TopDownMonoBehaviour {
-    [Header("Data")]
-    public TurretData Data; // ScriptableObject (damage, range, fire rate)
-    
-    [Header("Combat")]
-    public TurretAimController Aimer;
-    public ProjectileWeapon Weapon; // TopDown Engine component
-    
-    [Header("Visuals")]
-    public ITurretVisuals Visuals; // Interface for 2D or 3D
-    
-    public void ActivateCombat() {
-        Aimer.enabled = true;
-        Weapon.enabled = true;
-    }
-    
-    public void DeactivateCombat() {
-        Aimer.enabled = false;
-        Weapon.enabled = false;
-    }
-}
-```
-
-**2D Sprite Implementation:**
-```csharp
-public interface ITurretVisuals {
-    void RotateBarrel(Vector3 targetDirection);
-    void PlayFireAnimation();
-    void PlayIdleAnimation();
-}
-
-public class TurretVisuals2D : MonoBehaviour, ITurretVisuals {
-    [Header("Sprites")]
-    public Transform Base;      // Fixed, doesn't rotate
-    public Transform Barrel;    // Rotates via Z-axis
-    public Transform FirePoint; // Projectile spawn point
-    
-    public void RotateBarrel(Vector3 targetDirection) {
-        // Convert world direction to 2D angle
-        float angle = Mathf.Atan2(targetDirection.y, targetDirection.x) * Mathf.Rad2Deg;
-        Barrel.rotation = Quaternion.Euler(0, 0, angle - 90f); // -90 offset for upward sprite
-    }
-}
-
-// Future: TurretVisuals3D (just swap this component)
-public class TurretVisuals3D : MonoBehaviour, ITurretVisuals {
-    public Transform BarrelModel;
-    
-    public void RotateBarrel(Vector3 targetDirection) {
-        BarrelModel.LookAt(targetDirection); // 3D rotation
-    }
-}
-```
-
-**Aiming System (Custom - Range-Based):**
-```csharp
-public class TurretAimController : TopDownMonoBehaviour {
-    [Header("Targeting")]
-    public float Range = 10f;
-    public LayerMask EnemyLayer;
-    public TargetPriority Priority = TargetPriority.Closest;
-    
-    protected Transform _currentTarget;
-    protected Turret _turret;
-    
-    void Update() {
-        FindBestTarget();
-        
-        if (_currentTarget != null) {
-            RotateToTarget();
-            TryFire();
-        }
-    }
-    
-    void FindBestTarget() {
-        Collider2D[] enemies = Physics2D.OverlapCircleAll(
-            transform.position, Range, EnemyLayer);
-        
-        if (enemies.Length == 0) {
-            _currentTarget = null;
-            return;
-        }
-        
-        // Sort by priority (closest, lowest HP, etc.)
-        _currentTarget = GetTargetByPriority(enemies);
-    }
-    
-    void RotateToTarget() {
-        Vector3 direction = _currentTarget.position - transform.position;
-        _turret.Visuals.RotateBarrel(direction);
-    }
-    
-    void TryFire() {
-        // Use TopDown Engine's weapon system
-        if (_turret.Weapon.WeaponState.CurrentState == Weapon.WeaponStates.WeaponIdle) {
-            _turret.Weapon.WeaponInputStart(); // Fire!
-        }
-    }
-}
-
-public enum TargetPriority {
-    Closest,     // Nearest enemy
-    LowestHP,    // Weakest enemy
-    Fastest,     // Highest speed
-    NearestToBase // Most dangerous
-}
-```
-
----
-
-### 4. TopDown Engine Integration Points
-
-**What We USE From Engine:**
-
-| Component | Usage | Notes |
-|-----------|-------|-------|
-| `ProjectileWeapon` | Turret shooting | Handles fire rate, projectile spawning, ammo |
-| `Projectile` | Bullets | Auto-movement, collision, damage on hit |
-| `Health` | Enemies, Base | Built-in damage/death system |
-| `MMFeedbacks` | VFX | Muzzle flash, hit effects, deploy effects, death |
-| `MMEventManager` | Events | Enemy killed, wave complete, turret deployed |
-| `MMSimpleObjectPooler` | Pooling | Reuse projectiles, enemies, VFX |
-| `GameManager` | Persistence | Score, waves, game state (use `MMPersistentSingleton`) |
-| `MMTween` | Animation | Grid slot animations, turret movement |
-
-**What We BUILD Custom:**
-
-| Component | Purpose | Why Custom |
-|-----------|---------|-----------|
-| `TurretGridManager` | 3 grids with flexible row/col config | Not in engine |
-| `TurretSlot` | Individual slot logic, occupancy | Not in engine |
-| `TurretDeploymentController` | Tap detection, deployment flow | Game-specific |
-| `TurretAimController` | Range-based targeting | Simpler than full AI system |
-| `Turret` | Core turret behavior | Game-specific |
-| `ITurretVisuals` | 2D/3D abstraction | Future-proofing |
-| `EnemyFormationManager` | Space Invaders patterns | Game-specific (planned) |
-| `WaveSpawner` | Wave configuration & spawning | Game-specific (planned) |
-| `BaseHealthManager` | Base damage tracking | Game-specific (planned) |
-
-**Integration Pattern Example:**
-```csharp
-// Custom turret uses TopDown Engine's weapon
-public class Turret : TopDownMonoBehaviour {
-    public ProjectileWeapon Weapon; // TopDown Engine component
-    
-    void Start() {
-        // Configure weapon for upward firing
-        Weapon.WeaponName = "Turret Gun";
-        Weapon.ProjectilesPerShot = 1;
-        Weapon.TimeBetweenUses = Data.FireRate;
-        
-        // Set projectile spawn point
-        Weapon.SpawnPosition = Visuals.FirePoint;
-    }
-}
-
-// Custom enemy uses TopDown Engine's health
-public class Enemy : TopDownMonoBehaviour {
-    public Health EnemyHealth; // TopDown Engine component
-    
-    void Start() {
-        EnemyHealth.OnDeath += OnEnemyDeath;
-    }
-    
-    void OnEnemyDeath() {
-        EnemyKilledEvent.Trigger(this);
-        // Use TopDown Engine's object pooler to recycle
-        MMSimpleObjectPooler.Destroy(gameObject);
-    }
-}
-```
-
----
-
-### 5. Enemy Formation System (Planned)
-
-**Space Invaders/Galaga Pattern:**
-```csharp
-public class EnemyFormationManager : MMSingleton<EnemyFormationManager> {
-    [Header("Formation")]
-    public int Rows = 3;
-    public int Columns = 6;
-    public float Spacing = 2f;
-    public float MoveSpeed = 1f;
-    
-    [Header("Behavior")]
-    public int BreakFormationThreshold = 5; // Enemies killed before formation breaks
-    public float DiveAttackChance = 0.2f;   // Galaga-style dive probability
-    
-    protected List<Enemy> _enemies = new List<Enemy>();
-    protected bool _formationIntact = true;
-    protected float _direction = 1f; // 1 = right, -1 = left
-    
-    void Update() {
-        if (_formationIntact) {
-            MoveFormationAsGroup();
-        } else {
-            AllowIndividualMovement();
-        }
-    }
-    
-    void MoveFormationAsGroup() {
-        // Space Invaders: move left/right, down at edges
-        Vector3 movement = Vector3.right * _direction * MoveSpeed * Time.deltaTime;
-        
-        foreach (Enemy enemy in _enemies) {
-            enemy.transform.position += movement;
-        }
-        
-        // Check edge collision
-        if (IsFormationAtScreenEdge()) {
-            MoveFormationDown();
-            _direction *= -1; // Reverse direction
-        }
-    }
-    
-    void AllowIndividualMovement() {
-        // Galaga-style: enemies can dive toward turrets
-        foreach (Enemy enemy in _enemies) {
-            if (Random.value < DiveAttackChance * Time.deltaTime) {
-                enemy.StartDiveAttack();
-            }
-        }
-    }
-}
-
-public class Enemy : TopDownMonoBehaviour {
-    public bool IsInFormation = true;
-    public Vector3 FormationPosition;
-    
-    public void StartDiveAttack() {
-        IsInFormation = false;
-        // Move toward turrets using bezier curve or similar
-        // Shoot projectiles downward during dive
-    }
-}
-```
-
----
-
-## Event-Driven Communication
-
-**Custom Events for This Game:**
-
-```csharp
-// Turret deployed from Active → Firing
 public struct TurretDeployedEvent {
     public Turret Turret;
     public TurretSlot TargetSlot;
+    
+    static TurretDeployedEvent e;
     public static void Trigger(Turret turret, TurretSlot slot) {
-        // ... MMEventManager.TriggerEvent pattern
+        e.Turret = turret;
+        e.TargetSlot = slot;
+        MMEventManager.TriggerEvent(e);
     }
-}
-
-// Enemy killed
-public struct EnemyKilledEvent {
-    public Enemy Enemy;
-    public int ScoreValue;
-    public static void Trigger(Enemy enemy, int score) { }
-}
-
-// Wave complete
-public struct WaveCompleteEvent {
-    public int WaveNumber;
-    public int TotalEnemiesKilled;
-    public static void Trigger(int wave, int kills) { }
-}
-
-// Base damaged
-public struct BaseDamagedEvent {
-    public int DamageAmount;
-    public int CurrentHealth;
-    public static void Trigger(int damage, int health) { }
 }
 ```
 
-**Usage Pattern:**
+**Listen to Events:**
 ```csharp
 public class WaveSpawner : TopDownMonoBehaviour, 
+    MMEventListener<TurretDeployedEvent>,
     MMEventListener<EnemyKilledEvent> {
     
     void OnEnable() {
+        this.MMEventStartListening<TurretDeployedEvent>();
         this.MMEventStartListening<EnemyKilledEvent>();
     }
     
     void OnDisable() {
+        this.MMEventStopListening<TurretDeployedEvent>();
         this.MMEventStopListening<EnemyKilledEvent>();
     }
     
+    public void OnMMEvent(TurretDeployedEvent e) {
+        // Handle event
+    }
+    
     public void OnMMEvent(EnemyKilledEvent e) {
-        _enemiesRemaining--;
-        if (_enemiesRemaining == 0) {
-            WaveCompleteEvent.Trigger(_currentWave, _totalKills);
-            StartNextWave();
+        // Handle event
+    }
+}
+```
+
+**Built-in Events to Use:**
+- `MMGameEvent` - Generic events ("Save", "Load", "GameOver")
+- `TopDownEngineEvent` - Engine lifecycle (LevelStart, SpawnCharacterStarts, Pause, UnPause)
+- `MMCameraEvent` - Camera control (SetTargetCharacter, StartFollowing, SetConfiner)
+
+---
+
+### 3. MMFeedbacks System (Feel - Juice & Polish)
+
+**The "Feel" in Feel** - Procedural animation, VFX, sound, camera shake, haptics.
+
+**Setup Pattern:**
+```csharp
+public class Turret : TopDownMonoBehaviour {
+    [Header("Feedbacks")]
+    public MMFeedbacks DeployFeedbacks;
+    public MMFeedbacks FireFeedbacks;
+    
+    public void ActivateCombat() {
+        // Trigger multiple effects at once (particles, sound, camera shake)
+        DeployFeedbacks?.PlayFeedbacks();
+    }
+    
+    void Fire() {
+        FireFeedbacks?.PlayFeedbacks();
+    }
+}
+```
+
+**Common Feedbacks for This Game:**
+- `MMF_Scale` - Scale turret on spawn (juice)
+- `MMF_Particles` - Muzzle flash, deploy burst
+- `MMF_CameraShake` - Weapon impact feel
+- `MMF_Sound` - Audio playback via MMSoundManager
+- `MMF_Flicker` - Hit/damage feedback
+- `MMF_Pause` - Timing control between feedbacks
+
+**Inspector Pattern:**
+1. Add `MMF_Player` component to GameObject
+2. Click "Add new feedback" → Choose type (Sound, Particles, etc.)
+3. Configure timing, intensity, randomness
+4. Call `PlayFeedbacks()` from code
+
+---
+
+### 4. Object Pooling (MMSimpleObjectPooler / MMMultipleObjectPooler)
+
+**NEVER use Instantiate() for projectiles/VFX** - Use pooling to avoid GC spikes.
+
+**Simple Pooler (one prefab type):**
+```csharp
+public class ProjectileWeapon : Weapon {
+    public MMSimpleObjectPooler ObjectPooler; // Assign in inspector or GetComponent
+    
+    void Fire() {
+        GameObject projectile = ObjectPooler.GetPooledGameObject();
+        if (projectile != null) {
+            projectile.transform.position = SpawnPosition;
+            projectile.SetActive(true);
+        }
+    }
+}
+
+// Pooled objects should use:
+public class Projectile : MMPoolableObject { // NOT MonoBehaviour
+    public override void OnDisable() {
+        base.OnDisable(); // Returns to pool
+    }
+}
+```
+
+**Multiple Pooler (multiple prefab types):**
+```csharp
+public MMMultipleObjectPooler EnemyPooler;
+GameObject enemy = EnemyPooler.GetPooledGameObjectOfType("Enemy_Basic");
+```
+
+---
+
+### 5. Weapon System Integration
+
+**TopDown Engine provides a complete weapon framework** - Use it for turrets!
+
+**ProjectileWeapon Inheritance Chain:**
+```csharp
+Weapon (base class - rate of fire, ammo, states)
+  ↓
+ProjectileWeapon (spawns projectiles, spread, pooling)
+  ↓
+Your Custom Turret Weapon (if needed - likely not)
+```
+
+**Turret as Weapon Example:**
+```csharp
+public class Turret : TopDownMonoBehaviour {
+    public ProjectileWeapon Weapon; // TopDown Engine component
+    public TurretAimController Aimer;
+    
+    void Start() {
+        // Configure weapon
+        Weapon.TimeBetweenUses = Data.FireRate;
+        Weapon.ProjectilesPerShot = 1;
+        Weapon.ObjectPooler = GetComponent<MMSimpleObjectPooler>();
+    }
+    
+    void Update() {
+        if (Aimer.HasTarget && Weapon.WeaponState.CurrentState == Weapon.WeaponStates.WeaponIdle) {
+            Weapon.WeaponInputStart(); // TopDown Engine handles the rest!
+        }
+    }
+}
+```
+
+**Key Weapon Properties:**
+- `TimeBetweenUses` - Fire rate
+- `ProjectilesPerShot` - Shotgun-style spread
+- `Spread` - Random/sequential bullet spread
+- `ObjectPooler` - Auto-pooling integration
+- `WeaponState` - State machine (Idle, Use, Reload, etc.)
+- `SpawnPosition` / `SpawnTransforms` - Projectile spawn points
+
+**Projectile Setup:**
+```csharp
+public class Projectile : MMPoolableObject {
+    public float Speed = 10f;
+    protected Rigidbody2D _rigidBody2D;
+    protected GameObject _owner;
+    
+    // TopDown Engine auto-calls this
+    public virtual void SetDirection(Vector3 direction, Quaternion rotation, bool spawnerIsFacingRight) {
+        _rigidBody2D.velocity = direction.normalized * Speed;
+        transform.rotation = rotation;
+    }
+    
+    public virtual void SetOwner(GameObject owner) {
+        _owner = owner; // Prevents self-damage
+    }
+}
+```
+
+---
+
+### 6. Health & Damage System
+
+**All damageable entities use the `Health` component:**
+```csharp
+public class Enemy : TopDownMonoBehaviour {
+    public Health EnemyHealth; // TopDown Engine component
+    
+    void Start() {
+        EnemyHealth.OnDeath += OnDeath;
+        EnemyHealth.OnHit += OnHit;
+    }
+    
+    void OnDeath() {
+        EnemyKilledEvent.Trigger(this);
+        MMSimpleObjectPooler.Destroy(gameObject); // Return to pool
+    }
+    
+    void OnHit() {
+        // Play hit feedback
+    }
+}
+```
+
+**Damage Dealers:**
+- `DamageOnTouch` - Projectiles, melee, collisions
+- `DamageOverTime` - Fire, poison, area effects
+
+**Setup on Projectile:**
+```csharp
+// In Inspector:
+Projectile
+  ├─ DamageOnTouch component
+  │    ├─ MinDamageCaused: 10
+  │    ├─ MaxDamageCaused: 15
+  │    ├─ TargetLayerMask: "Enemy"
+  │    └─ DamageCausedKnockbackForce: 5
+  └─ MMSimpleObjectPooler (for pooling)
+```
+
+---
+
+## Critical TopDown Engine Patterns
+
+### 1. Manager Initialization Order
+
+**GameManager → LevelManager → Character Spawn → Game Loop**
+
+```csharp
+// GameManager (MMPersistentSingleton)
+// - Tracks score, lives, waves across scenes
+// - NEVER destroyed
+
+// LevelManager (MMSingleton - per scene)
+protected virtual void Start() {
+    StartCoroutine(InitializationCoroutine());
+}
+
+protected virtual IEnumerator InitializationCoroutine() {
+    if (SpawnDelay > 0f) { yield return MMCoroutine.WaitFor(SpawnDelay); }
+    
+    InstantiatePlayableCharacters(); // Spawn player(s)
+    Initialization(); // Setup camera, checkpoints
+    
+    TopDownEngineEvent.Trigger(TopDownEngineEventTypes.LevelStart, null);
+    MMGameEvent.Trigger("Load"); // Persistence system
+    MMCameraEvent.Trigger(MMCameraEventTypes.StartFollowing);
+}
+```
+
+**Custom Manager Pattern:**
+```csharp
+public class TurretGridManager : MMSingleton<TurretGridManager> {
+    void OnEnable() {
+        this.MMEventStartListening<TopDownEngineEvent>();
+    }
+    
+    public void OnMMEvent(TopDownEngineEvent e) {
+        switch (e.EventType) {
+            case TopDownEngineEventTypes.LevelStart:
+                GenerateGrids();
+                SpawnInitialTurrets();
+                break;
         }
     }
 }
@@ -429,244 +357,75 @@ public class WaveSpawner : TopDownMonoBehaviour,
 
 ---
 
-## Project Conventions
+### 2. Character System (For Enemies - NOT Turrets)
 
-### Namespace Structure
-- All code: `namespace MoreMountains.TopDownEngine`
-- Keep consistent with engine for MMTools integration
+**Character = Player or AI-controlled entity with movement/abilities.**
 
-### Naming Conventions
-- **Managers:** `TurretGridManager`, `EnemyFormationManager` (singular)
-- **Events:** `TurretDeployedEvent` with `TurretDeployedEventTypes` enum
-- **Components:** `TurretSlot`, `TurretAimController` (descriptive)
-- **Prefabs:** `Turret_Warrior`, `Enemy_Basic`, `Projectile_Bullet`
-
-### Inspector Patterns
 ```csharp
-[Header("Grid Configuration")]
-public int FiringRows = 1;
-public int FiringColumns = 5;
-
-[Tooltip("Distance between slot centers")]
-public float SlotSpacing = 1.5f;
-
-[MMInformation("Turrets in Firing Grid will auto-target enemies within range.", 
-    MMInformationAttribute.InformationType.Info)]
-public float TurretRange = 10f;
-
-[MMInspectorButton("SpawnTestWave")]
-public bool SpawnWaveBtn; // Editor testing
-```
-
-### ScriptableObject Pattern for Data
-```csharp
-[CreateAssetMenu(fileName = "TurretData", menuName = "Game/Turret Data")]
-public class TurretData : ScriptableObject {
-    public string TurretName;
-    public int Damage = 10;
-    public float Range = 10f;
-    public float FireRate = 1f;
-    public Sprite BaseSprite;
-    public Sprite BarrelSprite;
+[RequireComponent(typeof(TopDownController2D))] // Or 3D
+[RequireComponent(typeof(Health))]
+public class Enemy : Character {
+    // Inherits:
+    // - MovementState, ConditionState (state machines)
+    // - LinkedInputManager (for player) or CharacterBrain (for AI)
+    // - CharacterAnimator (Mecanim)
+    // - All CharacterAbility components
 }
 ```
 
----
-
-## Scene Structure
-
-```
-MainGameScene/
-├── Managers/
-│   ├── GameManager (TopDown Engine - persistent singleton)
-│   ├── LevelManager (TopDown Engine)
-│   ├── InputManager (TopDown Engine)
-│   ├── TurretGridManager (CUSTOM)
-│   ├── TurretDeploymentController (CUSTOM)
-│   ├── EnemyFormationManager (CUSTOM - planned)
-│   └── WaveSpawner (CUSTOM - planned)
-│
-├── Camera/
-│   └── Main Camera
-│       Position: (0, 0, -10)
-│       Rotation: (0, 0, 0) - faces XY plane
-│       Orthographic: true
-│       Size: 8-12 (adjust for grid coverage)
-│
-├── Grids/
-│   ├── FiringGrid (Y: +5)
-│   │   ├── Slot_0_0 (TurretSlot component)
-│   │   ├── Slot_0_1
-│   │   ├── ... (1 row × 5 cols = 5 slots)
-│   │   └── GridVisual (SpriteRenderer, red tint)
-│   │
-│   ├── ActiveGrid (Y: 0)
-│   │   ├── Slot_0_0 to Slot_0_4 (5 slots)
-│   │   └── GridVisual (yellow tint)
-│   │
-│   └── PassiveGrid (Y: -5)
-│       ├── Slot_0_0 to Slot_2_4 (3 rows × 5 cols = 15 slots)
-│       └── GridVisual (green tint)
-│
-├── Battlefield/
-│   ├── Background (large sprite)
-│   ├── Base (Y: -8)
-│   │   └── BaseHealthManager component
-│   └── EnemySpawnZone (Y: +15)
-│
-├── Prefabs (spawned at runtime)/
-│   ├── Turrets/
-│   │   ├── Turret_Warrior (Turret + TurretVisuals2D + ProjectileWeapon)
-│   │   ├── Turret_Archer
-│   │   └── Turret_Mage
-│   │
-│   ├── Enemies/
-│   │   ├── Enemy_Basic (Enemy + Health)
-│   │   └── Enemy_Fast
-│   │
-│   └── Projectiles/
-│       └── Projectile_Bullet (TopDown Engine Projectile component)
-│
-└── UI/
-    ├── Canvas (Screen Space - Overlay)
-    │   ├── HUD (score, wave, base health)
-    │   ├── GridLabels (Firing/Active/Passive text)
-    │   └── DeploymentFeedback (highlight, glow)
-    └── WorldSpaceCanvas (damage numbers, health bars)
+**CharacterAbility Pattern:**
+```csharp
+public class CharacterMovement : CharacterAbility {
+    // Auto-discovered by Character on Awake()
+    // Gets called every frame by Character
+    
+    public override void ProcessAbility() {
+        // Handle movement logic
+    }
+}
 ```
 
-**Turret Prefab Structure:**
-```
-Turret_Warrior/
-├── Turret (script, collider)
-│   ├── TurretAimController
-│   ├── ProjectileWeapon (TopDown Engine)
-│   └── TurretVisuals2D
-│       ├── Base (SpriteRenderer - fixed)
-│       └── Barrel (SpriteRenderer - rotates)
-│           └── FirePoint (Transform - projectile spawn)
-```
+**For This Game:**
+- **Enemies** → Use `Character` + `AIBrain` + `Health`
+- **Turrets** → Do NOT use `Character` (they're static, use custom class)
 
 ---
 
-## Development Workflows
+### 3. State Machine (MMStateMachine)
 
-### Adding New Turret Type
-1. Create ScriptableObject: `Assets/Data/Turrets/TurretData_NewType.asset`
-2. Configure stats (damage, range, fire rate)
-3. Create sprites (base + barrel)
-4. Duplicate existing turret prefab
-5. Assign new data + sprites
-6. Test in Firing Grid slot
-
-### Configuring Grid Layouts
-1. Select `TurretGridManager` in scene
-2. Adjust Inspector values:
-   - `FiringGridConfig.Rows/Columns`
-   - `SlotSpacing`
-   - `GridVerticalGap`
-3. Grid regenerates in editor (use `[ExecuteInEditMode]` for preview)
-4. Test deployment flow in Play Mode
-
-### Testing Deployment Flow
-1. Place test turrets in Passive Grid (manually or auto-spawn)
-2. Enter Play Mode
-3. Click Active Grid slot → should deploy to Firing Grid
-4. Verify:
-   - Turret moves to Firing with animation
-   - Active slot refills from Passive
-   - New turret spawns in Passive
-   - Deployed turret activates (starts aiming/firing)
-
-### Creating Enemy Waves (Planned)
-1. Create `WaveData` ScriptableObject
-2. Define enemy types, counts, spawn delays
-3. `WaveSpawner` reads data, spawns enemies in formation
-4. Test wave progression
-
----
-
-## Troubleshooting & Debugging
-
-### Common Issues
-
-**Turret Not Firing:**
+**Used extensively by TopDown Engine for states:**
 ```csharp
-// Check these in order:
-1. Is turret in Firing Grid? (Only Firing Grid turrets are active)
-2. Is TurretAimController.enabled = true?
-3. Is enemy in range? (Gizmos: OnDrawGizmos shows range circle)
-4. Does ProjectileWeapon have ammo? (Check Magazine/Inventory settings)
-5. Is enemy on correct layer? (TurretAimController.EnemyLayer matches enemy)
-```
+public class Character : TopDownMonoBehaviour {
+    public MMStateMachine<CharacterStates.MovementStates> MovementState;
+    public MMStateMachine<CharacterStates.CharacterConditions> ConditionState;
+    
+    void Start() {
+        MovementState = new MMStateMachine<CharacterStates.MovementStates>(gameObject, true);
+        MovementState.ChangeState(CharacterStates.MovementStates.Idle);
+    }
+}
 
-**Deployment Not Working:**
-```csharp
-// Debug steps:
-1. Check TurretSlot.IsEmpty before tapping
-2. Log FindFirstEmptyFiringSlot() result
-3. Verify TurretDeploymentController is listening to input
-4. Check if Animation coroutine is blocking (await completion)
-5. Verify MMFeedbacks not throwing errors
-```
-
-**Grid Slots Misaligned:**
-```csharp
-// Fix in TurretGridManager.GenerateGrid():
-void GenerateGrid(GridConfig config, Vector3 startPosition) {
-    for (int row = 0; row < config.Rows; row++) {
-        for (int col = 0; col < config.Columns; col++) {
-            Vector3 slotPos = startPosition + 
-                new Vector3(col * SlotSpacing, 0, row * SlotSpacing);
-            // Spawn slot GameObject at slotPos
+// Listen to state changes:
+public class AnimationController : MMEventListener<MMStateChangeEvent<CharacterStates.MovementStates>> {
+    public void OnMMEvent(MMStateChangeEvent<CharacterStates.MovementStates> e) {
+        if (e.NewState == CharacterStates.MovementStates.Running) {
+            // Play run animation
         }
     }
 }
 ```
 
-**Enemies Not Taking Damage:**
+**Custom State Machine for Turrets:**
 ```csharp
-// Check:
-1. Enemy has Health component (TopDown Engine)
-2. Projectile has DamageOnTouch or similar
-3. Layers configured: Projectile layer != Enemy layer (for collision)
-4. Projectile speed > 0
-5. Health.CurrentHealth starts > 0
-```
+public enum TurretStates { Inactive, Idle, Targeting, Firing }
 
-### Debugging Tools
-
-**Visual Debugging:**
-```csharp
-void OnDrawGizmos() {
-    // Show turret range
-    Gizmos.color = Color.red;
-    Gizmos.DrawWireSphere(transform.position, Range);
+public class Turret : TopDownMonoBehaviour {
+    public MMStateMachine<TurretStates> TurretState;
     
-    // Show current target
-    if (_currentTarget != null) {
-        Gizmos.color = Color.yellow;
-        Gizmos.DrawLine(transform.position, _currentTarget.position);
+    void Start() {
+        TurretState = new MMStateMachine<TurretStates>(gameObject, SendEvents: true);
+        TurretState.ChangeState(TurretStates.Inactive);
     }
-    
-    // Show grid slots
-    foreach (var slot in AllSlots) {
-        Gizmos.color = slot.IsEmpty ? Color.green : Color.blue;
-        Gizmos.DrawWireCube(slot.transform.position, Vector3.one * 0.5f);
-    }
-}
-```
-
-**Runtime Logging:**
-```csharp
-// TurretGridManager
-[MMInspectorButton("LogGridState")]
-public bool LogGridBtn;
-
-void LogGridState() {
-    Debug.Log($"Firing: {CountOccupiedSlots(FiringSlots)}/{FiringSlots.Length}");
-    Debug.Log($"Active: {CountOccupiedSlots(ActiveSlots)}/{ActiveSlots.Length}");
-    Debug.Log($"Passive: {CountOccupiedSlots(PassiveSlots)}/{PassiveSlots.Length}");
 }
 ```
 
@@ -676,8 +435,8 @@ void LogGridState() {
 
 ### Object Pooling
 ```csharp
-// Use TopDown Engine's pooler for projectiles
-public class Turret : TopDownMonoBehaviour {
+// Use MMSimpleObjectPooler for frequently spawned objects
+public class WeaponController : TopDownMonoBehaviour {
     public MMSimpleObjectPooler ProjectilePool;
     
     void Fire() {
@@ -686,34 +445,34 @@ public class Turret : TopDownMonoBehaviour {
     }
 }
 
-// Pool enemies (spawn/despawn frequently)
-public class WaveSpawner : TopDownMonoBehaviour {
-    public MMSimpleObjectPooler EnemyPool;
+// Pool enemies or NPCs (spawn/despawn frequently)
+public class SpawnManager : TopDownMonoBehaviour {
+    public MMSimpleObjectPooler EntityPool;
     
-    void SpawnEnemy() {
-        GameObject enemy = EnemyPool.GetPooledGameObject();
-        enemy.transform.position = spawnPoint.position;
-        enemy.SetActive(true);
+    void SpawnEntity() {
+        GameObject entity = EntityPool.GetPooledGameObject();
+        entity.transform.position = spawnPoint.position;
+        entity.SetActive(true);
     }
 }
 ```
 
 ### Sprite Batching
 ```csharp
-// Use sprite atlases for all turrets/enemies
+// Use sprite atlases for related sprites
 // Unity: Assets → Create → 2D → Sprite Atlas
-// Add all sprites to single atlas → reduces draw calls
+// Add all related sprites to single atlas → reduces draw calls
 
-// Configure:
-- Turret Base sprites → TurretAtlas
-- Turret Barrel sprites → TurretAtlas
-- Enemy sprites → EnemyAtlas
-- Projectile sprites → EffectsAtlas
+// Example organization:
+- Character sprites → CharacterAtlas
+- UI elements → UIAtlas
+- Enemies/NPCs → EntityAtlas
+- Effects/Projectiles → EffectsAtlas
 ```
 
 ### Update Optimization
 ```csharp
-public class TurretAimController : TopDownMonoBehaviour {
+public class TargetingSystem : TopDownMonoBehaviour {
     [Header("Performance")]
     public float TargetUpdateInterval = 0.2f; // Don't search every frame
     protected float _lastTargetSearchTime;
@@ -721,14 +480,13 @@ public class TurretAimController : TopDownMonoBehaviour {
     void Update() {
         // Rate-limit expensive searches
         if (Time.time - _lastTargetSearchTime > TargetUpdateInterval) {
-            FindBestTarget();
+            FindTarget();
             _lastTargetSearchTime = Time.time;
         }
         
-        // Rotate every frame (cheap)
+        // Update visuals every frame (cheap operation)
         if (_currentTarget != null) {
-            RotateToTarget();
-            TryFire();
+            UpdateVisualDirection();
         }
     }
 }
@@ -736,13 +494,13 @@ public class TurretAimController : TopDownMonoBehaviour {
 
 ### Mobile Optimization
 ```csharp
-// Disable expensive features on mobile
+// Adjust features based on platform
 #if UNITY_ANDROID || UNITY_IOS
-    public int MaxActiveEnemies = 20; // Limit simultaneous enemies
+    public int MaxActiveEntities = 20; // Limit simultaneous entities
     public bool UseSimpleParticles = true; // Reduce VFX complexity
     public int TargetFrameRate = 60; // Lock framerate
 #else
-    public int MaxActiveEnemies = 50;
+    public int MaxActiveEntities = 50;
     public bool UseSimpleParticles = false;
     public int TargetFrameRate = 120;
 #endif
@@ -751,17 +509,17 @@ public class TurretAimController : TopDownMonoBehaviour {
 ### Memory Management
 ```csharp
 // Cache LayerMasks (don't use strings at runtime)
-public class TurretAimController : TopDownMonoBehaviour {
-    protected int _enemyLayerMask; // Cached int
+public class DetectionSystem : TopDownMonoBehaviour {
+    protected int _targetLayerMask; // Cached int
     
     void Start() {
-        _enemyLayerMask = LayerMask.GetMask("Enemy"); // Cache once
+        _targetLayerMask = LayerMask.GetMask("Target"); // Cache once
     }
     
-    void FindBestTarget() {
+    void DetectTargets() {
         // Use cached mask
-        Collider2D[] enemies = Physics2D.OverlapCircleAll(
-            transform.position, Range, _enemyLayerMask);
+        Collider2D[] targets = Physics2D.OverlapCircleAll(
+            transform.position, Range, _targetLayerMask);
     }
 }
 
@@ -774,13 +532,13 @@ public class TurretAimController : TopDownMonoBehaviour {
 ## Anti-Patterns to Avoid
 
 - **Don't modify TopDown Engine Common scripts** - Extend via inheritance instead
-- **Don't use Update() for grid management** - Grids are static, use events
 - **Don't search for components every frame** - Cache in Start() or Awake()
 - **Don't instantiate projectiles directly** - Use `MMSimpleObjectPooler`
-- **Don't hard-code grid sizes** - Use inspector-configurable `GridConfig`
-- **Don't couple turret logic to visuals** - Use `ITurretVisuals` interface
 - **Don't forget to unsubscribe from events** - Always `StopListening` in OnDisable()
-- **Don't ignore layer setup** - Projectiles/Enemies/Turrets need distinct layers
+- **Don't ignore proper layer setup** - Configure layers for collision detection
+- **Don't skip base.Awake()** - Always call when overriding in singletons
+- **Don't use string-based layer lookups at runtime** - Cache LayerMask in Start()
+- **Don't couple game logic to presentation** - Use interfaces for flexibility
 
 ---
 
@@ -788,5 +546,132 @@ public class TurretAimController : TopDownMonoBehaviour {
 
 - **TopDown Engine API:** https://topdown-engine-docs.moremountains.com/API/
 - **TopDown Engine Docs:** https://topdown-engine-docs.moremountains.com/
-- **MMTools (Feedbacks, Pooling):** Included with TopDown Engine
-- **Project-Specific:** See `GAME_LAYOUT_DESIGN.md` for visual design details
+- **Feel Docs:** https://feel-docs.moremountains.com/
+- **MMTools:** Included with Feel (Feedbacks, Pooling, Events, Singletons)
+
+---
+
+## AI Agent Coding Guidelines
+
+### Development Workflow
+1. **Discuss First** - Before coding, discuss architecture approach and get confirmation
+2. **"Let's code" Signal** - Only write code after explicit user confirmation
+3. **Read Before Writing** - Always examine existing code structure before modifications
+4. **Test Incrementally** - Build and test small changes rather than large rewrites
+
+### Namespace & Imports
+```csharp
+using UnityEngine;
+using MoreMountains.Tools;           // For MMSingleton, MMEventManager, MMFeedbacks
+using MoreMountains.Feedbacks;       // For MMFeedbacks, MMF_Player
+using MoreMountains.TopDownEngine;   // For TopDownMonoBehaviour, Character, Weapon
+
+namespace MoreMountains.TopDownEngine {
+    // All custom code goes in this namespace for consistency
+}
+```
+
+### Code Style Standards
+- **Inheritance:** Always extend `TopDownMonoBehaviour` for game logic classes
+- **Events:** Use MMEventManager for decoupled communication, not direct references
+- **Feedbacks:** Add MMFeedbacks for juice (sound, particles, camera shake)
+- **Pooling:** Use MMSimpleObjectPooler/MMMultipleObjectPooler, NEVER Instantiate() for spawning
+- **Headers:** Group inspector fields with `[Header("Section Name")]`
+- **Tooltips:** Add `[Tooltip("description")]` to all public fields
+- **Serialization:** Use `[SerializeField] protected` instead of public for non-config fields
+
+### Common Pitfalls
+1. **Forgetting base.Awake()** in overridden Awake methods (breaks singletons)
+2. **Not unsubscribing from events** in OnDisable (causes memory leaks)
+3. **Searching for components every frame** (cache in Start/Awake)
+4. **Using Instantiate instead of pooling** (causes GC spikes)
+5. **Not calling base methods** when overriding TopDown Engine classes
+6. **Modifying engine scripts directly** (extend instead)
+
+### Pattern Checklist
+When creating a new class, verify:
+- [ ] Inherits from `TopDownMonoBehaviour`
+- [ ] Singleton pattern if manager (MMSingleton or MMPersistentSingleton)
+- [ ] RuntimeInitializeOnLoadMethod for static initialization (persistent singletons)
+- [ ] Event listeners implement MMEventListener<T> interface
+- [ ] OnEnable/OnDisable call MMEventStartListening/StopListening
+- [ ] Poolable objects inherit from MMPoolableObject
+- [ ] MMFeedbacks added for game feel
+- [ ] Inspector organization with [Header] and [Tooltip]
+
+### File Organization Example
+```
+Assets/YourProject/Scripts/
+├── Managers/
+│   ├── GameManager.cs (MMPersistentSingleton)
+│   ├── CustomLevelManager.cs (extend LevelManager)
+│   └── CustomEventManager.cs
+├── Characters/
+│   ├── CustomCharacter.cs (extend Character)
+│   ├── CustomAbility.cs (extend CharacterAbility)
+│   └── CustomAI.cs (extend AIBrain)
+├── Weapons/
+│   ├── CustomWeapon.cs (extend ProjectileWeapon)
+│   └── CustomProjectile.cs (extend Projectile)
+└── Data/
+    └── GameData.cs (ScriptableObject)
+```
+
+### Testing Pattern
+```csharp
+[MMInspectorButton("TestMethod")]
+public bool TestMethodBtn; // Add test buttons in inspector
+
+void TestMethod() {
+    // Quick testing during development
+    Debug.Log("Test executed");
+}
+```
+
+---
+
+## Quick Reference: What to Use When
+
+| Need | TopDown Engine | Feel/MMTools | Custom |
+|------|---------------|--------------|--------|
+| Character movement | `Character` + `TopDownController` | - | - |
+| Shooting | `ProjectileWeapon` | - | Extend if needed |
+| Projectile movement | `Projectile` | - | Extend if needed |
+| Health/Damage | `Health`, `DamageOnTouch` | - | - |
+| AI behavior | `AIBrain` + `AIDecision/Action` | - | Custom decisions |
+| VFX/Sound/Polish | - | `MMFeedbacks` | - |
+| Object pooling | - | `MMSimpleObjectPooler` | - |
+| Events | - | `MMEventManager` | Define custom events |
+| Singletons | - | `MMSingleton` / `MMPersistentSingleton` | - |
+| State machines | - | `MMStateMachine` | - |
+| Camera control | `MMCameraEvent` | - | - |
+| Level management | `LevelManager` | - | Extend if needed |
+
+---
+
+## Common Questions
+
+**Q: Should I modify TopDown Engine scripts?**
+A: No. Always extend via inheritance or add new components. Engine scripts are in `Assets/TopDownEngine/Common/Scripts/`.
+
+**Q: How do I make a character shoot?**
+A: Add a `ProjectileWeapon` component to your character, configure it in the inspector, and call `WeaponInputStart()` to fire. The weapon handles projectile spawning, pooling, and rate of fire automatically.
+
+**Q: When should I use the Character component?**
+A: Use `Character` for any entity that moves and has abilities (player, enemies, NPCs). For static objects like turrets or traps, create custom classes that use individual TopDown Engine components (like `ProjectileWeapon`) without the full Character system.
+
+**Q: How do I add game feel?**
+A: Add an `MMF_Player` component, configure feedbacks in inspector (particles, sound, camera shake), then call `PlayFeedbacks()` in code.
+
+**Q: What's the difference between MMSingleton and MMPersistentSingleton?**
+A: MMSingleton is destroyed on scene change (use for LevelManager, GridManager). MMPersistentSingleton survives across scenes (use for GameManager, settings).
+
+**Q: How do I listen to events?**
+A: Implement `MMEventListener<EventType>`, call `this.MMEventStartListening<EventType>()` in OnEnable, and `StopListening` in OnDisable.
+
+**Q: Why aren't my pooled objects working?**
+A: Make sure the class inherits from `MMPoolableObject` (not MonoBehaviour) and call `base.OnDisable()` to return to pool.
+
+---
+
+Remember: **Discuss architecture options before coding. Wait for "Let's code" signal to execute.**
