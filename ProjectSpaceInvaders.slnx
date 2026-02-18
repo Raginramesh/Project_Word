@@ -18,5 +18,6 @@
   <Project Path="Lofelt.NiceVibrations.Editor.csproj" />
   <Project Path="MoreMountains.TopDownEngine.Editor.csproj" />
   <Project Path="Assembly-CSharp-Editor-firstpass.csproj" />
+  <Project Path="Assembly-CSharp.csproj" />
   <Project Path="MoreMountains.Interface.Editor.csproj" />
 </Solution>
