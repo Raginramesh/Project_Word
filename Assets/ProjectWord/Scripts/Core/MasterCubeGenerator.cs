@@ -233,6 +233,14 @@ namespace ProjectWord.Core
         }
         
         /// <summary>
+        /// Get the calculated center position of the grid in world space
+        /// </summary>
+        public Vector3 GetGridCenter()
+        {
+            return masterCubeParent != null ? masterCubeParent.position : transform.position;
+        }
+        
+        /// <summary>
         /// Get total cube count
         /// </summary>
         public int GetTotalCubeCount()
@@ -399,6 +407,7 @@ namespace ProjectWord.Core
         
         /// <summary>
         /// Center the grid so it rotates around its center point
+        /// Moves each cube relative to the calculated center
         /// </summary>
         private void CenterGrid()
         {
@@ -406,15 +415,27 @@ namespace ProjectWord.Core
             
             float totalSpacing = cubeSize + spacing;
             
-            // Calculate offset to center the grid
-            Vector3 offset = new Vector3(
+            // Calculate the center offset
+            // For a grid of N cubes, the center is at (N-1)/2 * spacing
+            Vector3 centerOffset = new Vector3(
                 (sizeX - 1) * totalSpacing * 0.5f,
                 (sizeY - 1) * totalSpacing * 0.5f,
                 (sizeZ - 1) * totalSpacing * 0.5f
             );
             
-            // Apply negative offset to center at origin
-            masterCubeParent.localPosition = -offset;
+            // Offset all child cubes to center the grid at MasterCube's origin
+            foreach (Transform child in masterCubeParent)
+            {
+                child.localPosition -= centerOffset;
+            }
+            
+            // Ensure MasterCube parent is at origin for proper rotation
+            masterCubeParent.localPosition = Vector3.zero;
+            
+            if (logGenerationStats)
+            {
+                Debug.Log($"Grid centered at origin. Center offset: {centerOffset}");
+            }
         }
         
         /// <summary>
@@ -424,13 +445,16 @@ namespace ProjectWord.Core
         {
             float totalSpacing = cubeSize + spacing;
             
+            // Grid size calculation
             Vector3 gridSize = new Vector3(
                 sizeX * totalSpacing,
                 sizeY * totalSpacing,
                 sizeZ * totalSpacing
             );
             
-            gridBounds = new Bounds(transform.position, gridSize);
+            // Center is now at the MasterCube parent position (world space)
+            Vector3 worldCenter = masterCubeParent != null ? masterCubeParent.position : transform.position;
+            gridBounds = new Bounds(worldCenter, gridSize);
         }
         
         #endregion
@@ -477,6 +501,25 @@ namespace ProjectWord.Core
             {
                 Gizmos.color = Color.cyan;
                 Gizmos.DrawWireCube(gridBounds.center, gridBounds.size);
+                
+                // Draw rotation pivot point at center
+                Gizmos.color = Color.yellow;
+                Gizmos.DrawWireSphere(masterCubeParent.position, 0.3f);
+                
+                // Draw rotation axes
+                float axisLength = Mathf.Max(gridBounds.size.x, gridBounds.size.y, gridBounds.size.z) * 0.6f;
+                
+                Gizmos.color = new Color(1f, 0f, 0f, 0.5f); // Red X
+                Gizmos.DrawLine(masterCubeParent.position - Vector3.right * axisLength, 
+                               masterCubeParent.position + Vector3.right * axisLength);
+                
+                Gizmos.color = new Color(0f, 1f, 0f, 0.5f); // Green Y (rotation axis)
+                Gizmos.DrawLine(masterCubeParent.position - Vector3.up * axisLength, 
+                               masterCubeParent.position + Vector3.up * axisLength);
+                
+                Gizmos.color = new Color(0f, 0f, 1f, 0.5f); // Blue Z
+                Gizmos.DrawLine(masterCubeParent.position - Vector3.forward * axisLength, 
+                               masterCubeParent.position + Vector3.forward * axisLength);
             }
         }
         
